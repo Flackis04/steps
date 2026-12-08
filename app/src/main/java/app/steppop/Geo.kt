@@ -59,7 +59,12 @@ function col(ts) { // teal (morning) -> green -> gold (evening)
 }
 var segs = [], cur = [];
 for (var i = 0; i < P.length; i++) {
-  if (cur.length && P[i][2] - cur[cur.length - 1][2] > 300000) { segs.push(cur); cur = []; }
+  // New walk after a pause (>90 s) or a jump too fast for walking (a ride in between): don't connect them.
+  if (cur.length) {
+    var q = cur[cur.length - 1], dt = (P[i][2] - q[2]) / 1000;
+    var dist = map.distance([q[0], q[1]], [P[i][0], P[i][1]]);
+    if (dt > 90 || dist / Math.max(dt, 1) > 6) { segs.push(cur); cur = []; }
+  }
   cur.push(P[i]);
 }
 if (cur.length) segs.push(cur);

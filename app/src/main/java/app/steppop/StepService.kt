@@ -121,6 +121,7 @@ class StepService : Service(), SensorEventListener {
     private var strict = false
     private var lastSaved: Location? = null
     private var lastSavedMs = 0L
+    private var lastWalkStepMs = Long.MIN_VALUE / 2
     private var gpsBudget = 0f
     private var gpsSpeed = 0f
     private var lastFix: Location? = null
@@ -270,6 +271,7 @@ class StepService : Service(), SensorEventListener {
 
     private fun onDetector(ts: Long) {
         rollIfNeeded()
+        if (accel == null) lastWalkStepMs = SystemClock.elapsedRealtime()
         if (countSrc == Src.DETECTOR) addCounted(gate(1))
         if (liveSrc == Src.DETECTOR) {
             liveStep(ts)
@@ -281,6 +283,7 @@ class StepService : Service(), SensorEventListener {
     /** A confirmed walking step from the motion check (counts). */
     private fun onMotionStep(ts: Long) {
         rollIfNeeded()
+        lastWalkStepMs = SystemClock.elapsedRealtime()
         if (countSrc == Src.MOTION) addCounted(gate(1))
         if (countSrc == Src.COUNTER) verifiedPool = (verifiedPool + 1).coerceAtMost(400)
         if (liveSrc == Src.MOTION) liveStep(ts)
@@ -385,7 +388,10 @@ class StepService : Service(), SensorEventListener {
         }
         lastFix = l
         lastFixMs = SystemClock.elapsedRealtime()
-        if (prefs.recordRoute && good && speed <= 15f) saveRoutePoint(l)
+        // Route map = walking only: a confirmed walking step in the last 5 s AND walking/running speed.
+        // Cars, buses, trains and bikes move without steps (or too fast), so they're never drawn.
+        val walkingNow = SystemClock.elapsedRealtime() - lastWalkStepMs < 5_000L
+        if (prefs.recordRoute && good && walkingNow && speed in 0.3f..MAX_SPEED) saveRoutePoint(l)
         publish()
     }
 
