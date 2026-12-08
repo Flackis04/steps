@@ -9,9 +9,11 @@ data class DayRow(val day: Long, val steps: Int, val goal: Int, val bestCombo: I
 
 data class Photo(val id: Long, val day: Long, val ts: Long, val file: String)
 
+data class TrackPoint(val ts: Long, val lat: Double, val lon: Double)
+
 /** Local SQLite storage. Days are stored as epoch days (LocalDate.toEpochDay()). */
 class Db private constructor(context: Context) :
-    SQLiteOpenHelper(context, "steppop.db", null, 1) {
+    SQLiteOpenHelper(context, "steppop.db", null, 2) {
 
     companion object {
         @Volatile
@@ -36,9 +38,29 @@ class Db private constructor(context: Context) :
         )
         db.execSQL("CREATE INDEX photos_day ON photos(day)")
         db.execSQL("CREATE TABLE meta(k TEXT PRIMARY KEY, v INTEGER NOT NULL)")
+        createTrack(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    private fun createTrack(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS track(day INTEGER NOT NULL, ts INTEGER NOT NULL, lat REAL NOT NULL, lon REAL NOT NULL)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS track_day ON track(day, ts)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) createTrack(db)
+    }
+
+    fun addTrackPoint(day: Long, ts: Long, lat: Double, lon: Double) {
+        writableDatabase.execSQL("INSERT INTO track(day, ts, lat, lon) VALUES(?, ?, ?, ?)", arrayOf<Any>(day, ts, lat, lon))
+    }
+
+    fun track(day: Long): List<TrackPoint> {
+        val out = ArrayList<TrackPoint>()
+        readableDatabase.rawQuery("SELECT ts, lat, lon FROM track WHERE day = ? ORDER BY ts", arrayOf(day.toString())).use { c ->
+            while (c.moveToNext()) out.add(TrackPoint(c.getLong(0), c.getDouble(1), c.getDouble(2)))
+        }
+        return out
+    }
 
     /**
      * Adds counted steps and saves the hardware-counter position in ONE transaction, so a crash can

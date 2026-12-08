@@ -29,6 +29,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import java.io.FileInputStream
 import java.io.InputStream
 import kotlin.math.max
@@ -64,6 +66,7 @@ class MainActivity : Activity() {
     private lateinit var hourChart: BarChartView
     private lateinit var monthChart: BarChartView
     private lateinit var foodWall: LinearLayout
+    private lateinit var routeLine: TextView
 
     private var dayDialog: DayDialog? = null
     private var pendingPhotoDay = -1L
@@ -213,6 +216,14 @@ class MainActivity : Activity() {
         )
         content.addView(food)
 
+        // Today's route
+        val routeCard = card()
+        routeCard.addView(cardTitle("🗺️  Where you walked today"))
+        routeLine = label("", 13f, C.SUB)
+        routeCard.addView(routeLine)
+        routeCard.addView(pill("Show today on the map", C.TEAL, C.BG) { openMap(Days.today()) }, topMargin(dp(10)))
+        content.addView(routeCard)
+
         // 6-month heatmap
         val heatCard = card()
         heatCard.addView(cardTitle("Last 6 months", "tap a day"))
@@ -331,6 +342,7 @@ class MainActivity : Activity() {
         }
 
         refreshHours(today)
+        routeLine.text = routeSummary(today) ?: "No route yet today. Your walks are drawn here with times once GPS has a fix outdoors."
 
         // Monthly averages (finished days only, plus today once the goal is hit)
         monthChart.goalLine = goal
@@ -592,6 +604,40 @@ class MainActivity : Activity() {
         d.show()
     }
 
+    /** "4.2 km · 08:12–17:40", or null when nothing was recorded. */
+    fun routeSummary(day: Long): String? {
+        val pts = db.track(day)
+        if (pts.size < 2) return null
+        var m = 0.0
+        for (i in 1 until pts.size) m += Geo.meters(pts[i - 1], pts[i])
+        return String.format(java.util.Locale.getDefault(), "%.1f km by GPS · %s–%s", m / 1000, Days.time(pts.first().ts), Days.time(pts.last().ts))
+    }
+
+    /** Full-screen map of one day's walks, with times along the route. */
+    fun openMap(day: Long) {
+        val pts = db.track(day)
+        if (pts.isEmpty()) {
+            toast("No route recorded for ${Days.short(day)}")
+            return
+        }
+        val d = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val frame = FrameLayout(this)
+        val wv = WebView(this)
+        wv.settings.javaScriptEnabled = true
+        wv.settings.domStorageEnabled = true
+        wv.webViewClient = WebViewClient()
+        frame.addView(wv, FrameLayout.LayoutParams(match(), match()))
+        val close = pill("✕  Close", 0xDD161920.toInt()) { d.dismiss() }
+        val lp = FrameLayout.LayoutParams(wrap(), wrap(), Gravity.BOTTOM or Gravity.END)
+        lp.setMargins(dp(16), dp(16), dp(16), dp(40))
+        frame.addView(close, lp)
+        val html = Geo.mapHtml(pts, Days.long(day), routeSummary(day) ?: "")
+        wv.loadDataWithBaseURL("https://steppop.local/", html, "text/html", "utf-8", null)
+        d.setOnDismissListener { wv.destroy() }
+        d.setContentView(frame)
+        d.show()
+    }
+
     fun openDay(day: Long) {
         dayDialog?.dismiss()
         val dd = DayDialog(this, day)
@@ -613,7 +659,7 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33 && !prefs.askedNotifications &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) need.add(Manifest.permission.POST_NOTIFICATIONS)
-        if (prefs.strictGps && !StepService.hasLocation(this)) {
+        if (prefs.wantsGps() && !StepService.hasLocation(this)) {
             need.add(Manifest.permission.ACCESS_FINE_LOCATION)
             need.add(Manifest.permission.ACCESS_COARSE_LOCATION)
         }
@@ -706,10 +752,10 @@ class MainActivity : Activity() {
                 })
             )
         }
-        if (prefs.strictGps && !StepService.hasLocation(this)) {
+        if (prefs.wantsGps() && !StepService.hasLocation(this)) {
             alerts.addView(
                 alertCard(
-                    "Strict GPS mode needs location access to check that you're really moving. Until then it can't verify steps.",
+                    "Location access is needed to check that you're really moving and to draw where you walked on a map.",
                     "Allow", {
                         requestPermissions(
                             arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),

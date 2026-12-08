@@ -35,6 +35,7 @@ class SettingsDialog(private val act: MainActivity) {
     private val tiers = ArrayList<TierUi>()
     private val pitchButtons = ArrayList<RadioButton>()
     private lateinit var gpsSwitch: Switch
+    private lateinit var routeSwitch: Switch
     private lateinit var milestoneSwitch: Switch
     private lateinit var fanfareSwitch: Switch
     private lateinit var trackingSwitch: Switch
@@ -227,6 +228,8 @@ class SettingsDialog(private val act: MainActivity) {
         hint("Steps from shaking the phone, or faster than 3.7 per second, are rejected, and the counter's steps must be confirmed by the motion check.")
         gpsSwitch = switch("Strict GPS: only count steps while GPS confirms you're moving", prefs.strictGps)
         hint("Steps count only at 2–20 km/h, and never more than distance ÷ 30 cm. Indoors, at home or on a treadmill nothing counts. Uses more battery.")
+        routeSwitch = switch("Record where I walk (map with times for every day)", prefs.recordRoute)
+        hint("Saved only on this phone. The map itself loads from the internet when you open it.")
         body.addView(act.label("Stride length in cm (for distance)", 14f, C.SUB), lp(12))
         strideEdit = numberEdit(prefs.strideCm)
         body.addView(strideEdit, lp(0))
@@ -257,6 +260,7 @@ class SettingsDialog(private val act: MainActivity) {
         }
         prefs.pitchMode = pitchButtons.indexOfFirst { it.isChecked }.coerceAtLeast(0)
         prefs.strictGps = gpsSwitch.isChecked
+        prefs.recordRoute = routeSwitch.isChecked
         prefs.milestoneOn = milestoneSwitch.isChecked
         prefs.fanfareOn = fanfareSwitch.isChecked
         prefs.instantScreenOff = instantSwitch.isChecked

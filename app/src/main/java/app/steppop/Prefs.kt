@@ -33,6 +33,13 @@ class Prefs(context: Context) {
         set(v) = putInt("pitch_mode2", v)
 
     /** Strict GPS: steps only count while GPS confirms you're moving at walking/running speed. */
+    /** Save where you walked so each day can be shown on a map. */
+    var recordRoute: Boolean
+        get() = sp.getBoolean("record_route", true)
+        set(v) = putBool("record_route", v)
+
+    fun wantsGps(): Boolean = strictGps || recordRoute
+
     var strictGps: Boolean
         get() = sp.getBoolean("strict_gps", true)
         set(v) = putBool("strict_gps", v)

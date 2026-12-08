@@ -118,6 +118,9 @@ class StepService : Service(), SensorEventListener {
 
     // Strict GPS
     private var gpsOn = false
+    private var strict = false
+    private var lastSaved: Location? = null
+    private var lastSavedMs = 0L
     private var gpsBudget = 0f
     private var gpsSpeed = 0f
     private var lastFix: Location? = null
@@ -323,7 +326,7 @@ class StepService : Service(), SensorEventListener {
 
     /** Shows a step on screen right away, until the hardware counter confirms it. */
     private fun liveStep(ts: Long) {
-        if (countSrc == Src.COUNTER && ts > lastCounterTs && (!gpsOn || gpsMoving())) {
+        if (countSrc == Src.COUNTER && ts > lastCounterTs && (!strict || gpsMoving())) {
             liveTs.addLast(ts)
             while (liveTs.size > 2000) liveTs.pollFirst()
         }
@@ -341,7 +344,8 @@ class StepService : Service(), SensorEventListener {
 
     private fun startGps() {
         stopGps()
-        gpsOn = prefs.strictGps && hasLocation(this)
+        gpsOn = prefs.wantsGps() && hasLocation(this)
+        strict = gpsOn && prefs.strictGps
         if (!gpsOn) return
         val m = getSystemService(Context.LOCATION_SERVICE) as LocationManager
         lm = m
@@ -349,6 +353,7 @@ class StepService : Service(), SensorEventListener {
             m.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, locListener, Looper.getMainLooper())
         } catch (e: Exception) {
             gpsOn = false
+            strict = false
         }
     }
 
@@ -378,7 +383,25 @@ class StepService : Service(), SensorEventListener {
         }
         lastFix = l
         lastFixMs = SystemClock.elapsedRealtime()
+        if (prefs.recordRoute && good && speed <= 15f) saveRoutePoint(l)
         publish()
+    }
+
+    /** Stores a map point every 15 m moved (or every 5 min), so standing still doesn't add jitter. */
+    private fun saveRoutePoint(l: Location) {
+        val prev = lastSaved
+        val now = SystemClock.elapsedRealtime()
+        if (prev != null && prev.distanceTo(l) < 15f && now - lastSavedMs < 300_000L) return
+        if (prev != null && prev.distanceTo(l) < 15f) {
+            lastSavedMs = now
+            return
+        }
+        try {
+            db.addTrackPoint(Days.today(), System.currentTimeMillis(), l.latitude, l.longitude)
+            lastSaved = l
+            lastSavedMs = now
+        } catch (e: Exception) {
+        }
     }
 
     private fun gpsMoving(): Boolean =
@@ -386,15 +409,16 @@ class StepService : Service(), SensorEventListener {
 
     /** Strict GPS gate: how many of [n] steps may count. */
     private fun gate(n: Int): Int {
-        if (!gpsOn || n <= 0) return n
+        if (!strict || n <= 0) return n
         val ok = min(n, gpsBudget.toInt())
         gpsBudget -= ok
         return ok
     }
 
     private fun gpsStatus(): String {
-        if (!prefs.strictGps) return ""
-        if (!gpsOn) return "Strict GPS needs location permission"
+        if (!prefs.wantsGps()) return ""
+        if (!gpsOn) return "GPS needs location permission"
+        if (!strict) return if (lastFix != null) "GPS ✓ recording your route" else "Waiting for GPS to record your route"
         val age = SystemClock.elapsedRealtime() - lastFixMs
         return when {
             lastFix == null || age > 10_000L -> "Waiting for GPS · steps count outdoors only"
@@ -550,7 +574,7 @@ class StepService : Service(), SensorEventListener {
     private fun goForeground(): Boolean =
         try {
             val n = buildNotification()
-            val loc = prefs.strictGps && hasLocation(this)
+            val loc = prefs.wantsGps() && hasLocation(this)
             if (Build.VERSION.SDK_INT >= 29) {
                 var type = if (loc) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
                 if (Build.VERSION.SDK_INT >= 34) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH

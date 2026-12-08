@@ -86,6 +86,13 @@ class DayDialog(private val act: MainActivity, private val day: Long) {
             body.addView(chart, spaced(6))
         }
 
+        val route = act.routeSummary(day)
+        if (route != null) {
+            body.addView(act.label("Route", 14f, C.TEXT, true), spaced(16))
+            body.addView(act.label(route, 13f, C.SUB), spaced(4))
+            body.addView(act.pill("🗺️  Show on map", C.TEAL, C.BG) { act.openMap(day) }, spaced(8))
+        }
+
         body.addView(act.label("Food", 14f, C.TEXT, true), spaced(16))
         val photos = db.photos(day)
         if (photos.isEmpty()) {
