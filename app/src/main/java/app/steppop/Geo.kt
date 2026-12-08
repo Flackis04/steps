@@ -24,10 +24,16 @@ object Geo {
      */
     fun walks(all: List<TrackPoint>): List<List<TrackPoint>> {
         fun v(a: TrackPoint, b: TrackPoint): Double = meters(a, b) / maxOf(1.0, (b.ts - a.ts) / 1000.0)
+        val rideTimes = ArrayList<Long>()
+        for (i in 1 until all.size) if (v(all[i - 1], all[i]) > MAX_WALK) rideTimes.add(all[i].ts)
         val keep = all.filterIndexed { i, p ->
-            val vp = if (i > 0) v(all[i - 1], p) else 0.0
-            val vn = if (i < all.size - 1) v(p, all[i + 1]) else 0.0
-            minOf(if (i > 0) vp else Double.MAX_VALUE, if (i < all.size - 1) vn else Double.MAX_VALUE) <= MAX_WALK
+            val vp = if (i > 0) v(all[i - 1], p) else Double.MAX_VALUE
+            val vn = if (i < all.size - 1) v(p, all[i + 1]) else Double.MAX_VALUE
+            val pace = minOf(vp, vn)
+            if (pace > MAX_WALK) return@filterIndexed false
+            // Faster than brisk walking within 3 min of a ride = the vehicle crawling or pulling away.
+            val nearRide = rideTimes.any { kotlin.math.abs(it - p.ts) < 180_000L }
+            !(nearRide && pace > 2.5)
         }
         val out = ArrayList<List<TrackPoint>>()
         var cur = ArrayList<TrackPoint>()
@@ -40,7 +46,24 @@ object Geo {
             cur.add(p)
         }
         if (cur.isNotEmpty()) out.add(cur)
-        return out.filter { s -> s.size >= 3 && (1 until s.size).sumOf { meters(s[it - 1], s[it]) } >= 40.0 }
+        // Times when the phone was clearly in a vehicle (moving faster than anyone walks or runs).
+        val fast = ArrayList<Long>()
+        for (i in 1 until all.size) if (v(all[i - 1], all[i]) > MAX_WALK) fast.add(all[i].ts)
+        return out.filter { s ->
+            if (s.size < 3) return@filter false
+            val dist = (1 until s.size).sumOf { meters(s[it - 1], s[it]) }
+            if (dist < 40.0) return@filter false
+            val speeds = (1 until s.size).map { v(s[it - 1], s[it]) }.sorted()
+            val median = speeds[speeds.size / 2]
+            val dur = s.last().ts - s.first().ts
+            // A vehicle crawling between stops: typical pace above brisk walking...
+            if (median > 2.8) return@filter false
+            // ...or a short slow stretch sandwiched inside a ride (traffic, bus stop): riding just
+            // before AND just after it. A real walk to/from the bus only touches a ride on one side.
+            val rideBefore = fast.any { it in (s.first().ts - 120_000L)..s.first().ts }
+            val rideAfter = fast.any { it in s.last().ts..(s.last().ts + 120_000L) }
+            !(rideBefore && rideAfter && dur < 240_000L)
+        }
     }
 
     private const val MAX_WALK = 6.0 // m/s, about 21 km/h
