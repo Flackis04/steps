@@ -98,6 +98,9 @@ class StepService : Service(), SensorEventListener {
     private var lastBoot = -1
     private var savedBoot = -1
     private var lastCounterTs = 0L
+    private var verifiedPool = 0
+    private var firstCounterEvent = true
+    private var antiCheat = true
     private val liveTs = java.util.ArrayDeque<Long>()
     private var lastNotifMs = 0L
     private var notifQueued = false
@@ -189,6 +192,7 @@ class StepService : Service(), SensorEventListener {
         detectorSensor = (if (instant) sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR, true) else null)
             ?: sm.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
         val accSensor = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+        antiCheat = prefs.antiCheat
 
         countSrc = when {
             counter != null -> Src.COUNTER
@@ -210,9 +214,10 @@ class StepService : Service(), SensorEventListener {
         if (det != null && (liveSrc == Src.DETECTOR || countSrc == Src.DETECTOR)) {
             sm.registerListener(this, det, SensorManager.SENSOR_DELAY_FASTEST, 0)
         }
-        if (accSensor != null && (liveSrc == Src.MOTION || countSrc == Src.MOTION)) {
+        val verify = antiCheat && countSrc == Src.COUNTER
+        if (accSensor != null && (liveSrc == Src.MOTION || countSrc == Src.MOTION || verify)) {
             accel = AccelStepDetector { ts, audible -> onMotionStep(ts, audible) }
-            sm.registerListener(this, accSensor, 20_000, 0) // 50 Hz
+            sm.registerListener(this, accSensor, 10_000, 0) // 100 Hz for minimal delay
         }
         updateLocks()
     }
@@ -238,6 +243,7 @@ class StepService : Service(), SensorEventListener {
     private fun onMotionStep(ts: Long, audible: Boolean) {
         rollIfNeeded()
         if (countSrc == Src.MOTION) addCounted(1)
+        if (countSrc == Src.COUNTER) verifiedPool = (verifiedPool + 1).coerceAtMost(400)
         if (liveSrc == Src.MOTION) liveStep(ts, audible)
         afterChange()
     }
@@ -256,7 +262,16 @@ class StepService : Service(), SensorEventListener {
         if (ts > lastCounterTs) lastCounterTs = ts
         // Live steps up to the counter's timestamp are now included in its value.
         while (liveTs.isNotEmpty() && liveTs.peekFirst()!! <= lastCounterTs) liveTs.pollFirst()
-        val d = if (delta in 1L..100_000L) delta.toInt() else 0
+        var d = if (delta in 1L..100_000L) delta.toInt() else 0
+        // Anti-cheat: accept counter steps only as far as the motion check confirmed real walking
+        // (small slack for the few steps it can miss). Steps taken while the app wasn't running
+        // (first event after a restart) can't be checked and are accepted.
+        if (d > 0 && antiCheat && accel != null && !firstCounterEvent) {
+            val allowed = verifiedPool + 3 + verifiedPool / 20
+            if (d > allowed) d = allowed
+            verifiedPool = (verifiedPool - d).coerceAtLeast(0)
+        }
+        firstCounterEvent = false
         if (d > 0) {
             addCounted(d)
             if (liveSrc == Src.NONE) play(brain.onSteps(SystemClock.elapsedRealtime(), d))
@@ -321,7 +336,7 @@ class StepService : Service(), SensorEventListener {
         val wakeUpDetector = liveSrc == Src.DETECTOR && detectorSensor?.isWakeUpSensor == true
         // Software counting needs the CPU awake. Instant sounds do too, unless the step detector is
         // a "wake-up" sensor, which wakes the CPU by itself on each step.
-        val needHold = countSrc == Src.MOTION || (instant && !wakeUpDetector)
+        val needHold = accel != null || countSrc == Src.MOTION || (instant && !wakeUpDetector)
         holdBlip = instant && wakeUpDetector
         if (needHold) {
             if (wakeLock == null) {

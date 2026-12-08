@@ -55,8 +55,13 @@ class Prefs(context: Context) {
 
     /** What triggers the live step sounds: the phone's step-detector chip or the raw motion sensor. */
     var liveSource: Int
-        get() = sp.getInt("live_source", SOURCE_HARDWARE)
-        set(v) = putInt("live_source", v)
+        get() = sp.getInt("live_source2", SOURCE_MOTION)
+        set(v) = putInt("live_source2", v)
+
+    /** Only count hardware-counter steps that the motion check also saw as real walking. */
+    var antiCheat: Boolean
+        get() = sp.getBoolean("anti_cheat", true)
+        set(v) = putBool("anti_cheat", v)
 
     var strideCm: Int
         get() = sp.getInt("stride_cm", 78).coerceIn(30, 150)

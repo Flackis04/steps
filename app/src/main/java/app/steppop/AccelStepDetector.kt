@@ -34,7 +34,7 @@ class AccelStepDetector(private val onStep: (timestampNs: Long, live: Boolean) -
 
     fun reset() {
         lastTs = 0L; gravity = Float.NaN; smooth = 0f; prevSmooth = 0f; rising = false
-        minSinceStep = 0f; avgAmp = 3f; lastStepTs = 0L; avgIntervalNs = 0L; walking = false; pending.clear()
+        minSinceStep = 0f; avgAmp = 3f; lastStepTs = 0L; avgIntervalNs = 0L; walking = false; pending.clear(); shakeUntil = 0L; fastPeaks.clear()
     }
 
     fun feed(ts: Long, x: Float, y: Float, z: Float) {
@@ -59,6 +59,12 @@ class AccelStepDetector(private val onStep: (timestampNs: Long, live: Boolean) -
 
     private fun onPeak(peak: Float, ts: Long) {
         val amp = peak - minSinceStep
+        // Anti-cheat: violent shaking produces spikes far beyond any real step (even sprinting).
+        if (peak > MAX_PEAK) {
+            minSinceStep = peak
+            shake(ts)
+            return
+        }
         val threshold = max(MIN_AMP, avgAmp * 0.45f)
         if (amp < threshold || peak < threshold * 0.25f) return
         // Refractory period adapts to your cadence, so the softer "toe-off" bump that follows each
@@ -66,10 +72,42 @@ class AccelStepDetector(private val onStep: (timestampNs: Long, live: Boolean) -
         val refractory = if (walking && avgIntervalNs > 0L) {
             (avgIntervalNs * 0.6).toLong().coerceIn(MIN_INTERVAL_NS, MAX_REFRACTORY_NS)
         } else MIN_INTERVAL_NS
-        if (lastStepTs != 0L && ts - lastStepTs < refractory) return
+        if (lastStepTs != 0L && ts - lastStepTs < refractory) {
+            // Anti-cheat: a full-strength peak this soon after a step is not a toe-off bump,
+            // it's the phone being shaken faster than anyone walks. Reset and ignore for a moment.
+            val dt = ts - lastStepTs
+            if (!walking && pending.isNotEmpty() && amp > lastCandAmp * 1.4f) {
+                // The previous candidate was a weak bump (toe-off/noise); this is the real footfall.
+                pending[pending.size - 1] = ts
+                lastStepTs = ts
+                lastCandAmp = amp
+                minSinceStep = peak
+                return
+            }
+            if (dt in SAME_STEP_NS until MIN_INTERVAL_NS && amp >= avgAmp * 0.7f) {
+                // An odd one can be a strong toe-off; three within 2 s means shaking.
+                fastPeaks.add(ts)
+                while (fastPeaks.isNotEmpty() && ts - fastPeaks[0] > 2_000_000_000L) fastPeaks.removeAt(0)
+                if (fastPeaks.size >= 3) shake(ts)
+            }
+            return
+        }
+        if (ts < shakeUntil) return
         avgAmp = avgAmp * 0.85f + amp * 0.15f
+        lastCandAmp = amp
         minSinceStep = peak
         candidate(ts)
+    }
+
+    private var shakeUntil = 0L
+    private var lastCandAmp = 0f
+    private val fastPeaks = ArrayList<Long>()
+
+    private fun shake(ts: Long) {
+        walking = false
+        pending.clear()
+        avgIntervalNs = 0L
+        shakeUntil = ts + SHAKE_PAUSE_NS
     }
 
     private fun candidate(ts: Long) {
@@ -106,9 +144,12 @@ class AccelStepDetector(private val onStep: (timestampNs: Long, live: Boolean) -
         const val GRAVITY_TAU = 1.0f
         const val SMOOTH_TAU = 0.05f
         const val MIN_AMP = 1.1f // m/s², peak-to-valley after smoothing
-        const val MIN_INTERVAL_NS = 250_000_000L
+        const val MIN_INTERVAL_NS = 270_000_000L // max ~3.7 steps/s; faster = shaking
         const val MAX_INTERVAL_NS = 2_000_000_000L
         const val MAX_REFRACTORY_NS = 420_000_000L
         const val CONFIRM = 4
+        const val MAX_PEAK = 20f // m/s² after smoothing; real steps (even running) stay well below
+        const val SHAKE_PAUSE_NS = 3_000_000_000L
+        const val SAME_STEP_NS = 120_000_000L // wiggles within one footfall
     }
 }

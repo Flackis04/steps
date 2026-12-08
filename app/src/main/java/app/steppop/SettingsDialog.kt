@@ -40,6 +40,7 @@ class SettingsDialog(private val act: MainActivity) {
     private lateinit var fanfareSwitch: Switch
     private lateinit var trackingSwitch: Switch
     private lateinit var instantSwitch: Switch
+    private lateinit var antiCheatSwitch: Switch
     private val sourceButtons = ArrayList<RadioButton>()
     private lateinit var strideEdit: EditText
 
@@ -222,10 +223,12 @@ class SettingsDialog(private val act: MainActivity) {
         hint("Keeps the processor awake while tracking so every step sounds right away. Costs a little battery.")
         body.addView(act.label("Step sounds are triggered by", 14f, C.SUB), lp(12))
         radios(
-            listOf("Hardware step detector (most accurate)", "Motion sensor (reacts fastest)"),
+            listOf("Hardware step detector (can lag on some phones)", "Motion sensor (instant, recommended)"),
             prefs.liveSource, sourceButtons
         )
         hint("Your daily total always comes from the phone's hardware step counter when it has one.")
+        antiCheatSwitch = switch("Anti-cheat: only count real walking", prefs.antiCheat)
+        hint("Steps from shaking the phone, or faster than 3.7 per second, are rejected, and the counter's steps must be confirmed by the motion check.")
         body.addView(act.label("Stride length in cm (for distance)", 14f, C.SUB), lp(12))
         strideEdit = numberEdit(prefs.strideCm)
         body.addView(strideEdit, lp(0))
@@ -260,6 +263,7 @@ class SettingsDialog(private val act: MainActivity) {
         prefs.milestoneOn = milestoneSwitch.isChecked
         prefs.fanfareOn = fanfareSwitch.isChecked
         prefs.instantScreenOff = instantSwitch.isChecked
+        prefs.antiCheat = antiCheatSwitch.isChecked
         prefs.liveSource = sourceButtons.indexOfFirst { it.isChecked }.coerceAtLeast(0)
         prefs.strideCm = parse(strideEdit, prefs.strideCm)
         val wasTracking = prefs.trackingOn
