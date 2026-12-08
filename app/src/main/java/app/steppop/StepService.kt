@@ -78,6 +78,7 @@ class StepService : Service(), SensorEventListener {
         private const val MAX_SPEED = 5.6f
         private const val MIN_STRIDE = 0.3f
         private const val MAX_BUDGET = 60f
+        private const val VEHICLE_SPEED = 7f // m/s ≈ 25 km/h
 
         fun stop(ctx: Context) {
             ctx.stopService(Intent(ctx, StepService::class.java))
@@ -122,6 +123,8 @@ class StepService : Service(), SensorEventListener {
     private var lastSaved: Location? = null
     private var lastSavedMs = 0L
     private var lastWalkStepMs = Long.MIN_VALUE / 2
+    /** Set while GPS shows vehicle speed (and 45 s after, to cover stops at red lights / bus stops). */
+    private var inVehicleUntilMs = 0L
     private var gpsBudget = 0f
     private var gpsSpeed = 0f
     private var lastFix: Location? = null
@@ -338,6 +341,8 @@ class StepService : Service(), SensorEventListener {
     private fun soundStep() {
         // Strict GPS indoors (no fix): nothing can count there, so stay silent too (bed, sofa, desk).
         if (strict && (lastFix == null || SystemClock.elapsedRealtime() - lastFixMs > 10_000L)) return
+        // In a bus/car/train: bumps and vibrations are not steps, so no sounds.
+        if (inVehicle()) return
         if (holdBlip) blipLock?.acquire(4_000L)
         play(brain.onStep(SystemClock.elapsedRealtime()))
         main.removeCallbacks(comboCheck)
@@ -380,6 +385,7 @@ class StepService : Service(), SensorEventListener {
         val dt = if (prev != null) (l.elapsedRealtimeNanos - prev.elapsedRealtimeNanos) / 1e9f else 0f
         val speed = if (l.hasSpeed()) l.speed else if (prev != null && dt > 0f) prev.distanceTo(l) / dt else 0f
         val good = l.hasAccuracy() && l.accuracy <= 30f
+        if (good && speed > VEHICLE_SPEED) inVehicleUntilMs = SystemClock.elapsedRealtime() + 45_000L
         gpsSpeed = if (good) speed else 0f
         if (good && dt > 0f && dt <= 10f && speed in MIN_SPEED..MAX_SPEED) {
             gpsBudget = min(gpsBudget + speed * dt / MIN_STRIDE, MAX_BUDGET)
@@ -390,7 +396,7 @@ class StepService : Service(), SensorEventListener {
         lastFixMs = SystemClock.elapsedRealtime()
         // Route map = walking only: a confirmed walking step in the last 5 s AND walking/running speed.
         // Cars, buses, trains and bikes move without steps (or too fast), so they're never drawn.
-        val walkingNow = SystemClock.elapsedRealtime() - lastWalkStepMs < 5_000L
+        val walkingNow = SystemClock.elapsedRealtime() - lastWalkStepMs < 5_000L && !inVehicle()
         if (prefs.recordRoute && good && walkingNow && speed in 0.3f..MAX_SPEED) saveRoutePoint(l)
         publish()
     }
@@ -412,11 +418,14 @@ class StepService : Service(), SensorEventListener {
         }
     }
 
+    private fun inVehicle(): Boolean = gpsOn && SystemClock.elapsedRealtime() < inVehicleUntilMs
+
     private fun gpsMoving(): Boolean =
         SystemClock.elapsedRealtime() - lastFixMs < 10_000L && gpsSpeed in MIN_SPEED..MAX_SPEED
 
     /** Strict GPS gate: how many of [n] steps may count. */
     private fun gate(n: Int): Int {
+        if (gpsOn && inVehicle()) return 0
         if (!strict || n <= 0) return n
         val ok = min(n, gpsBudget.toInt())
         gpsBudget -= ok
@@ -429,6 +438,7 @@ class StepService : Service(), SensorEventListener {
         if (!strict) return if (lastFix != null) "GPS ✓ recording your route" else "Waiting for GPS to record your route"
         val age = SystemClock.elapsedRealtime() - lastFixMs
         return when {
+            inVehicle() -> "GPS: in a vehicle · not counting, no sounds"
             lastFix == null || age > 10_000L -> "Waiting for GPS · steps count outdoors only"
             gpsSpeed > MAX_SPEED -> "GPS: too fast (vehicle?) · not counting"
             gpsSpeed < MIN_SPEED -> "GPS: standing still · not counting"

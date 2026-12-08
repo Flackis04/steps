@@ -606,18 +606,20 @@ class MainActivity : Activity() {
 
     /** "4.2 km · 08:12–17:40", or null when nothing was recorded. */
     fun routeSummary(day: Long): String? {
-        val pts = db.track(day)
-        if (pts.size < 2) return null
+        val walks = Geo.walks(db.track(day))
+        if (walks.isEmpty()) return null
         var m = 0.0
-        for (i in 1 until pts.size) m += Geo.meters(pts[i - 1], pts[i])
-        return String.format(java.util.Locale.getDefault(), "%.1f km by GPS · %s–%s", m / 1000, Days.time(pts.first().ts), Days.time(pts.last().ts))
+        for (w in walks) for (i in 1 until w.size) m += Geo.meters(w[i - 1], w[i])
+        val n = if (walks.size == 1) "1 walk" else "${walks.size} walks"
+        return String.format(java.util.Locale.getDefault(), "%.1f km walked · %s · %s–%s", m / 1000, n,
+            Days.time(walks.first().first().ts), Days.time(walks.last().last().ts))
     }
 
     /** Full-screen map of one day's walks, with times along the route. */
     fun openMap(day: Long) {
-        val pts = db.track(day)
-        if (pts.isEmpty()) {
-            toast("No route recorded for ${Days.short(day)}")
+        val walks = Geo.walks(db.track(day))
+        if (walks.isEmpty()) {
+            toast("No walking recorded for ${Days.short(day)}")
             return
         }
         val d = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
@@ -631,7 +633,7 @@ class MainActivity : Activity() {
         val lp = FrameLayout.LayoutParams(wrap(), wrap(), Gravity.BOTTOM or Gravity.END)
         lp.setMargins(dp(16), dp(16), dp(16), dp(40))
         frame.addView(close, lp)
-        val html = Geo.mapHtml(pts, Days.long(day), routeSummary(day) ?: "")
+        val html = Geo.mapHtml(walks, Days.long(day), routeSummary(day) ?: "")
         wv.loadDataWithBaseURL("https://steppop.local/", html, "text/html", "utf-8", null)
         d.setOnDismissListener { wv.destroy() }
         d.setContentView(frame)

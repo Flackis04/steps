@@ -17,10 +17,40 @@ object Geo {
         return 2 * r * atan2(sqrt(h), sqrt(1 - h))
     }
 
+    /**
+     * Keeps only walking: drops points reached faster than walking/running pace from both
+     * neighbours (vehicle rides), then splits into walks and drops tiny fragments (< 3 points or
+     * < 40 m). Also cleans routes saved before vehicle filtering existed.
+     */
+    fun walks(all: List<TrackPoint>): List<List<TrackPoint>> {
+        fun v(a: TrackPoint, b: TrackPoint): Double = meters(a, b) / maxOf(1.0, (b.ts - a.ts) / 1000.0)
+        val keep = all.filterIndexed { i, p ->
+            val vp = if (i > 0) v(all[i - 1], p) else 0.0
+            val vn = if (i < all.size - 1) v(p, all[i + 1]) else 0.0
+            minOf(if (i > 0) vp else Double.MAX_VALUE, if (i < all.size - 1) vn else Double.MAX_VALUE) <= MAX_WALK
+        }
+        val out = ArrayList<List<TrackPoint>>()
+        var cur = ArrayList<TrackPoint>()
+        for (p in keep) {
+            val q = cur.lastOrNull()
+            if (q != null && ((p.ts - q.ts) > 90_000L || v(q, p) > MAX_WALK)) {
+                out.add(cur)
+                cur = ArrayList()
+            }
+            cur.add(p)
+        }
+        if (cur.isNotEmpty()) out.add(cur)
+        return out.filter { s -> s.size >= 3 && (1 until s.size).sumOf { meters(s[it - 1], s[it]) } >= 40.0 }
+    }
+
+    private const val MAX_WALK = 6.0 // m/s, about 21 km/h
+
     private fun esc(s: String) = s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
-    fun mapHtml(pts: List<TrackPoint>, title: String, summary: String): String {
-        val data = pts.joinToString(",", "[", "]") { String.format(Locale.US, "[%.6f,%.6f,%d]", it.lat, it.lon, it.ts) }
+    fun mapHtml(walks: List<List<TrackPoint>>, title: String, summary: String): String {
+        val data = walks.joinToString(",", "[", "]") { w ->
+            w.joinToString(",", "[", "]") { String.format(Locale.US, "[%.6f,%.6f,%d]", it.lat, it.lon, it.ts) }
+        }
         return PAGE.replace("__DATA__", data).replace("__TITLE__", esc(title)).replace("__SUMMARY__", esc(summary))
     }
 
@@ -46,7 +76,8 @@ html,body,#m{height:100%;margin:0;background:#0d0f14;font-family:sans-serif}
 <script>
 if (typeof L === 'undefined') { document.getElementById('err').style.display = 'block'; }
 else {
-var P = __DATA__;
+var W = __DATA__;
+var P = [].concat.apply([], W);
 var map = L.map('m', {zoomControl: false});
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
   {maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'}).addTo(map);
@@ -57,38 +88,35 @@ function col(ts) { // teal (morning) -> green -> gold (evening)
   if (f < 0.5) { a = [34,211,238]; b = [92,255,143]; k = f * 2; } else { a = [92,255,143]; b = [255,197,61]; k = (f - 0.5) * 2; }
   return 'rgb(' + a.map(function (v, i) { return Math.round(v + (b[i] - v) * k); }).join(',') + ')';
 }
-var segs = [], cur = [];
-for (var i = 0; i < P.length; i++) {
-  // New walk after a pause (>90 s) or a jump too fast for walking (a ride in between): don't connect them.
-  if (cur.length) {
-    var q = cur[cur.length - 1], dt = (P[i][2] - q[2]) / 1000;
-    var dist = map.distance([q[0], q[1]], [P[i][0], P[i][1]]);
-    if (dt > 90 || dist / Math.max(dt, 1) > 6) { segs.push(cur); cur = []; }
-  }
-  cur.push(P[i]);
+var labels = [];
+function room(ll) { // keep permanent labels from piling on top of each other
+  for (var k = 0; k < labels.length; k++) if (map.distance(labels[k], ll) < 120) return false;
+  labels.push(ll); return true;
 }
-if (cur.length) segs.push(cur);
-segs.forEach(function (s) {
+W.forEach(function (s, si) {
   for (var i = 1; i < s.length; i++)
     L.polyline([[s[i-1][0], s[i-1][1]], [s[i][0], s[i][1]]], {color: col(s[i][2]), weight: 5, opacity: 0.95}).addTo(map);
+  var e = s[s.length - 1];
+  var a = [s[0][0], s[0][1]], b = [e[0], e[1]];
+  L.circleMarker(a, {radius: 7, color: '#fff', weight: 2, fillColor: '#22D3EE', fillOpacity: 1})
+    .bindTooltip('Walk ' + (si + 1) + ' start ' + t(s[0][2]), {permanent: room(a), direction: 'top', className: 'lbl'}).addTo(map);
+  L.circleMarker(b, {radius: 7, color: '#fff', weight: 2, fillColor: '#FFC53D', fillOpacity: 1})
+    .bindTooltip('End ' + t(e[2]), {permanent: room(b), direction: 'top', className: 'lbl'}).addTo(map);
   var last = s[0][2];
   for (var j = 1; j < s.length - 1; j++) if (s[j][2] - last >= 600000) {
     last = s[j][2];
-    L.circleMarker([s[j][0], s[j][1]], {radius: 4, color: '#0d0f14', weight: 1, fillColor: '#fff', fillOpacity: 1})
-      .bindTooltip(t(s[j][2]), {permanent: true, direction: 'right', className: 'tick'}).addTo(map);
+    var c = [s[j][0], s[j][1]];
+    L.circleMarker(c, {radius: 4, color: '#0d0f14', weight: 1, fillColor: '#fff', fillOpacity: 1})
+      .bindTooltip(t(s[j][2]), {permanent: room(c), direction: 'right', className: 'tick'}).addTo(map);
   }
-  var e = s[s.length - 1];
-  L.circleMarker([s[0][0], s[0][1]], {radius: 7, color: '#fff', weight: 2, fillColor: '#22D3EE', fillOpacity: 1})
-    .bindTooltip('Start ' + t(s[0][2]), {permanent: true, direction: 'top', className: 'lbl'}).addTo(map);
-  if (s.length > 1) L.circleMarker([e[0], e[1]], {radius: 7, color: '#fff', weight: 2, fillColor: '#FFC53D', fillOpacity: 1})
-    .bindTooltip('End ' + t(e[2]), {permanent: true, direction: 'top', className: 'lbl'}).addTo(map);
 });
 map.on('click', function (ev) {
   var best = null, bd = 1e18;
   P.forEach(function (p) { var d = map.distance(ev.latlng, [p[0], p[1]]); if (d < bd) { bd = d; best = p; } });
   if (best && bd < 150) L.popup().setLatLng([best[0], best[1]]).setContent('You were here at <b>' + t(best[2]) + '</b>').openOn(map);
 });
-if (P.length === 1) map.setView([P[0][0], P[0][1]], 16);
+if (P.length === 0) { var er = document.getElementById('err'); er.innerText = 'No walking recorded this day.'; er.style.display = 'block'; }
+else if (P.length === 1) map.setView([P[0][0], P[0][1]], 16);
 else map.fitBounds(L.latLngBounds(P.map(function (p) { return [p[0], p[1]]; })), {padding: [50, 50]});
 }
 </script></body></html>"""
