@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+: cloud backup keeps step history but skips the (large) food photos.
+     Phone-to-phone transfer copies everything. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="food/" />
+    </cloud-backup>
+</data-extraction-rules>
