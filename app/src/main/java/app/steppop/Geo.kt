@@ -6,7 +6,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** Route maths and the map page (Leaflet + free CARTO/OpenStreetMap tiles, no API key). */
+/** Route maths and the map page (Leaflet + OpenStreetMap tiles, no API key needed). */
 object Geo {
     fun meters(a: TrackPoint, b: TrackPoint): Double {
         val r = 6_371_000.0
@@ -34,6 +34,8 @@ html,body,#m{height:100%;margin:0;background:#0d0f14;font-family:sans-serif}
 #h{position:absolute;z-index:1000;top:0;left:0;right:0;padding:44px 16px 12px;color:#f4f6fa;
    background:linear-gradient(#0d0f14ee,#0d0f1400)}
 #h b{font-size:18px} #h div{color:#8c95a8;font-size:13px;margin-top:2px}
+.leaflet-tile-pane{filter:invert(1) hue-rotate(180deg) brightness(.85) contrast(.9)}
+.leaflet-container{background:#0d0f14}
 .leaflet-tooltip.lbl{background:#161920;color:#f4f6fa;border:0;font-weight:bold;box-shadow:none}
 .leaflet-tooltip.tick{background:#161920cc;color:#f4f6fa;border:0;font-size:11px;padding:1px 5px;box-shadow:none}
 .leaflet-tooltip-top:before,.leaflet-tooltip-right:before{display:none}
@@ -46,8 +48,8 @@ if (typeof L === 'undefined') { document.getElementById('err').style.display = '
 else {
 var P = __DATA__;
 var map = L.map('m', {zoomControl: false});
-L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-  {maxZoom: 19, subdomains: 'abcd', attribution: '&copy; OpenStreetMap &copy; CARTO'}).addTo(map);
+L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+  {maxZoom: 19, attribution: '&copy; OpenStreetMap contributors'}).addTo(map);
 function t(ms) { var d = new Date(ms); return ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2); }
 var t0 = P[0][2], t1 = P[P.length - 1][2];
 function col(ts) { // teal (morning) -> green -> gold (evening)

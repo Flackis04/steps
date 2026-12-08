@@ -38,7 +38,7 @@ class AccelStepDetector(
 
     fun reset() {
         lastTs = 0L; gravity = Float.NaN; smooth = 0f; prevSmooth = 0f; rising = false
-        minSinceStep = 0f; avgAmp = 3f; lastStepTs = 0L; avgIntervalNs = 0L; walking = false; pending.clear(); shakeUntil = 0L; fastPeaks.clear()
+        minSinceStep = 0f; avgAmp = 3f; lastStepTs = 0L; avgIntervalNs = 0L; walking = false; pending.clear(); pendingAmp.clear(); shakeUntil = 0L; fastPeaks.clear()
     }
 
     fun feed(ts: Long, x: Float, y: Float, z: Float) {
@@ -83,6 +83,7 @@ class AccelStepDetector(
             if (!walking && pending.isNotEmpty() && amp > lastCandAmp * 1.4f) {
                 // The previous candidate was a weak bump (toe-off/noise); this is the real footfall.
                 pending[pending.size - 1] = ts
+                pendingAmp[pendingAmp.size - 1] = amp
                 lastStepTs = ts
                 lastCandAmp = amp
                 minSinceStep = peak
@@ -100,7 +101,7 @@ class AccelStepDetector(
         avgAmp = avgAmp * 0.85f + amp * 0.15f
         lastCandAmp = amp
         minSinceStep = peak
-        candidate(ts)
+        candidate(ts, amp)
     }
 
     private var shakeUntil = 0L
@@ -110,39 +111,68 @@ class AccelStepDetector(
     private fun shake(ts: Long) {
         walking = false
         pending.clear()
+        pendingAmp.clear()
         avgIntervalNs = 0L
         shakeUntil = ts + SHAKE_PAUSE_NS
     }
 
-    private fun candidate(ts: Long) {
+    private val pendingAmp = ArrayList<Float>()
+
+    private fun candidate(ts: Long, amp: Float) {
         val interval = if (lastStepTs == 0L) Long.MAX_VALUE else ts - lastStepTs
         if (interval > MAX_INTERVAL_NS) {
             walking = false
             avgIntervalNs = 0L
             pending.clear()
+            pendingAmp.clear()
         } else if (walking) {
-            avgIntervalNs = if (avgIntervalNs == 0L) interval else (avgIntervalNs * 0.75 + interval * 0.25).toLong()
+            // Real walking keeps a steady rhythm. A sudden jump in timing means it stopped being walking.
+            if (avgIntervalNs > 0L && (interval < avgIntervalNs * 0.55 || interval > avgIntervalNs * 1.9)) {
+                walking = false
+                avgIntervalNs = 0L
+                pending.clear()
+                pendingAmp.clear()
+            } else {
+                avgIntervalNs = if (avgIntervalNs == 0L) interval else (avgIntervalNs * 0.75 + interval * 0.25).toLong()
+            }
         }
         lastStepTs = ts
-        onFootfall(ts)
+        // Instant sound on a real footfall. A lone soft movement (typing, shifting in bed) is
+        // too weak to be a step from standstill, so it stays silent until a walking rhythm exists.
+        val rhythmic = pending.isNotEmpty() && interval in 300_000_000L..1_300_000_000L && amp >= SOUND_MIN_AMP * 0.6f
+        if (walking || rhythmic || amp >= SOUND_MIN_AMP) onFootfall(ts)
         if (walking) {
             onStep(ts, true)
             return
         }
-        if (pending.size >= 2) {
-            val prev = pending[pending.size - 1] - pending[pending.size - 2]
-            if (interval > prev * 1.7 || interval < prev * 0.6) {
-                val keep = pending[pending.size - 1]
-                pending.clear()
-                pending.add(keep)
-            }
-        }
         pending.add(ts)
+        pendingAmp.add(amp)
+        // Walking starts only after CONFIRM footfalls with an even rhythm and similar strength.
+        while (pending.size >= CONFIRM && !steady()) {
+            pending.removeAt(0)
+            pendingAmp.removeAt(0)
+        }
         if (pending.size >= CONFIRM) {
             walking = true
+            avgIntervalNs = (pending[pending.size - 1] - pending[0]) / (pending.size - 1)
             for (p in pending) onStep(p, p == ts)
             pending.clear()
+            pendingAmp.clear()
         }
+    }
+
+    private fun steady(): Boolean {
+        var minI = Long.MAX_VALUE
+        var maxI = 0L
+        for (i in 1 until pending.size) {
+            val d = pending[i] - pending[i - 1]
+            if (d < minI) minI = d
+            if (d > maxI) maxI = d
+        }
+        val minA = pendingAmp.minOrNull() ?: 0f
+        val maxA = pendingAmp.maxOrNull() ?: 0f
+        // Walking footfalls are also firm: typing or fidgeting in bed is much weaker on average.
+        return maxI <= minI * 1.45 && maxA <= minA * 2.6f && pendingAmp.average() >= WALK_MIN_AMP
     }
 
     companion object {
@@ -153,6 +183,8 @@ class AccelStepDetector(
         const val MAX_INTERVAL_NS = 2_000_000_000L
         const val MAX_REFRACTORY_NS = 420_000_000L
         const val CONFIRM = 4
+        const val SOUND_MIN_AMP = 2.0f
+        const val WALK_MIN_AMP = 1.5f
         const val MAX_PEAK = 20f // m/s² after smoothing; real steps (even running) stay well below
         const val SHAKE_PAUSE_NS = 3_000_000_000L
         const val SAME_STEP_NS = 120_000_000L // wiggles within one footfall

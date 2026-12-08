@@ -333,6 +333,8 @@ class StepService : Service(), SensorEventListener {
     }
 
     private fun soundStep() {
+        // Strict GPS indoors (no fix): nothing can count there, so stay silent too (bed, sofa, desk).
+        if (strict && (lastFix == null || SystemClock.elapsedRealtime() - lastFixMs > 10_000L)) return
         if (holdBlip) blipLock?.acquire(4_000L)
         play(brain.onStep(SystemClock.elapsedRealtime()))
         main.removeCallbacks(comboCheck)
