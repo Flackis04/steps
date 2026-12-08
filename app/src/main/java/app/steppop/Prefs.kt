@@ -29,16 +29,13 @@ class Prefs(context: Context) {
         set(v) = putInt("volume", v.coerceIn(0, 100))
 
     var pitchMode: Int
-        get() = sp.getInt("pitch_mode", PITCH_COMBO)
-        set(v) = putInt("pitch_mode", v)
+        get() = sp.getInt("pitch_mode2", PITCH_NATURAL)
+        set(v) = putInt("pitch_mode2", v)
 
-    var comboLevelsOn: Boolean
-        get() = sp.getBoolean("combo_levels", true)
-        set(v) = putBool("combo_levels", v)
-
-    var comboCashOn: Boolean
-        get() = sp.getBoolean("combo_cash", true)
-        set(v) = putBool("combo_cash", v)
+    /** Strict GPS: steps only count while GPS confirms you're moving at walking/running speed. */
+    var strictGps: Boolean
+        get() = sp.getBoolean("strict_gps", true)
+        set(v) = putBool("strict_gps", v)
 
     var milestoneOn: Boolean
         get() = sp.getBoolean("milestone_on", true)
@@ -99,8 +96,8 @@ class Prefs(context: Context) {
         soundOn = soundOn,
         tiers = TIERS.indices.map { SoundBrain.Tier(tierOn(it), tierEvery(it), tierSound(it)) },
         pitchMode = pitchMode,
-        comboLevelsOn = comboLevelsOn,
-        comboCashOn = comboCashOn,
+        comboLevelsOn = false,
+        comboCashOn = false,
         milestoneOn = milestoneOn,
         fanfareOn = fanfareOn,
     )

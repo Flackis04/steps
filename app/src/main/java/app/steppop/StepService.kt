@@ -14,6 +14,10 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Bundle
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -22,6 +26,7 @@ import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Foreground service that counts steps and plays the sounds, also with the screen off.
@@ -65,6 +70,15 @@ class StepService : Service(), SensorEventListener {
             }
         }
 
+        fun hasLocation(ctx: Context): Boolean =
+            ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+        /** Slowest and fastest movement that counts (2–20 km/h), and the shortest believable stride. */
+        private const val MIN_SPEED = 0.55f
+        private const val MAX_SPEED = 5.6f
+        private const val MIN_STRIDE = 0.3f
+        private const val MAX_BUDGET = 60f
+
         fun stop(ctx: Context) {
             ctx.stopService(Intent(ctx, StepService::class.java))
         }
@@ -101,6 +115,21 @@ class StepService : Service(), SensorEventListener {
     private var verifiedPool = 0
     private var firstCounterEvent = true
     private var antiCheat = true
+
+    // Strict GPS
+    private var gpsOn = false
+    private var gpsBudget = 0f
+    private var gpsSpeed = 0f
+    private var lastFix: Location? = null
+    private var lastFixMs = 0L
+    private var lm: LocationManager? = null
+    private val locListener = object : LocationListener {
+        override fun onLocationChanged(location: Location) { onFix(location) }
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) {}
+        @Deprecated("old API")
+        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+    }
     private val liveTs = java.util.ArrayDeque<Long>()
     private var lastNotifMs = 0L
     private var notifQueued = false
@@ -151,6 +180,7 @@ class StepService : Service(), SensorEventListener {
         if (started) {
             main.removeCallbacksAndMessages(null)
             sm.unregisterListener(this)
+            stopGps()
             flush()
             releaseLocks()
             Live.running = false
@@ -176,6 +206,7 @@ class StepService : Service(), SensorEventListener {
                 if (prefs.celebratedDay == day) prefs.celebratedDay = -1L
             }
         }
+        goForeground()
         registerSensors()
         afterChange()
     }
@@ -216,10 +247,11 @@ class StepService : Service(), SensorEventListener {
         }
         val verify = antiCheat && countSrc == Src.COUNTER
         if (accSensor != null && (liveSrc == Src.MOTION || countSrc == Src.MOTION || verify)) {
-            accel = AccelStepDetector { ts, audible -> onMotionStep(ts, audible) }
+            accel = AccelStepDetector({ ts, _ -> onMotionStep(ts) }, { ts -> onFootfall(ts) })
             sm.registerListener(this, accSensor, 10_000, 0) // 100 Hz for minimal delay
         }
         updateLocks()
+        startGps()
     }
 
     override fun onSensorChanged(event: SensorEvent) {
@@ -235,17 +267,26 @@ class StepService : Service(), SensorEventListener {
 
     private fun onDetector(ts: Long) {
         rollIfNeeded()
-        if (countSrc == Src.DETECTOR) addCounted(1)
-        if (liveSrc == Src.DETECTOR) liveStep(ts, true)
+        if (countSrc == Src.DETECTOR) addCounted(gate(1))
+        if (liveSrc == Src.DETECTOR) {
+            liveStep(ts)
+            soundStep()
+        }
         afterChange()
     }
 
-    private fun onMotionStep(ts: Long, audible: Boolean) {
+    /** A confirmed walking step from the motion check (counts). */
+    private fun onMotionStep(ts: Long) {
         rollIfNeeded()
-        if (countSrc == Src.MOTION) addCounted(1)
+        if (countSrc == Src.MOTION) addCounted(gate(1))
         if (countSrc == Src.COUNTER) verifiedPool = (verifiedPool + 1).coerceAtMost(400)
-        if (liveSrc == Src.MOTION) liveStep(ts, audible)
+        if (liveSrc == Src.MOTION) liveStep(ts)
         afterChange()
+    }
+
+    /** Instant, on every footfall including the first ones: the step sound. */
+    private fun onFootfall(ts: Long) {
+        if (liveSrc == Src.MOTION) soundStep()
     }
 
     private fun onCounter(value: Long, ts: Long) {
@@ -272,6 +313,7 @@ class StepService : Service(), SensorEventListener {
             verifiedPool = (verifiedPool - d).coerceAtLeast(0)
         }
         firstCounterEvent = false
+        d = gate(d)
         if (d > 0) {
             addCounted(d)
             if (liveSrc == Src.NONE) play(brain.onSteps(SystemClock.elapsedRealtime(), d))
@@ -279,16 +321,87 @@ class StepService : Service(), SensorEventListener {
         afterChange()
     }
 
-    private fun liveStep(ts: Long, audible: Boolean) {
-        if (countSrc == Src.COUNTER && ts > lastCounterTs) {
+    /** Shows a step on screen right away, until the hardware counter confirms it. */
+    private fun liveStep(ts: Long) {
+        if (countSrc == Src.COUNTER && ts > lastCounterTs && (!gpsOn || gpsMoving())) {
             liveTs.addLast(ts)
             while (liveTs.size > 2000) liveTs.pollFirst()
         }
+    }
+
+    private fun soundStep() {
         if (holdBlip) blipLock?.acquire(4_000L)
-        val cue = brain.onStep(SystemClock.elapsedRealtime())
-        if (audible) play(cue)
+        play(brain.onStep(SystemClock.elapsedRealtime()))
         main.removeCallbacks(comboCheck)
         main.postDelayed(comboCheck, SoundBrain.COMBO_GAP_MS + 150L)
+        publish()
+    }
+
+    // ------------------------------------------------------------------ strict GPS
+
+    private fun startGps() {
+        stopGps()
+        gpsOn = prefs.strictGps && hasLocation(this)
+        if (!gpsOn) return
+        val m = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        lm = m
+        try {
+            m.requestLocationUpdates(LocationManager.GPS_PROVIDER, 1000L, 0f, locListener, Looper.getMainLooper())
+        } catch (e: Exception) {
+            gpsOn = false
+        }
+    }
+
+    private fun stopGps() {
+        try {
+            lm?.removeUpdates(locListener)
+        } catch (e: Exception) {
+        }
+        lm = null
+    }
+
+    /**
+     * Each GPS fix earns a step budget of distance ÷ 30 cm, but only at 2–20 km/h with a good fix.
+     * Steps are only counted while budget is left, so shaking, standing still or riding in a car/bus
+     * can't add steps.
+     */
+    private fun onFix(l: Location) {
+        val prev = lastFix
+        val dt = if (prev != null) (l.elapsedRealtimeNanos - prev.elapsedRealtimeNanos) / 1e9f else 0f
+        val speed = if (l.hasSpeed()) l.speed else if (prev != null && dt > 0f) prev.distanceTo(l) / dt else 0f
+        val good = l.hasAccuracy() && l.accuracy <= 30f
+        gpsSpeed = if (good) speed else 0f
+        if (good && dt > 0f && dt <= 10f && speed in MIN_SPEED..MAX_SPEED) {
+            gpsBudget = min(gpsBudget + speed * dt / MIN_STRIDE, MAX_BUDGET)
+        } else if (speed > MAX_SPEED) {
+            gpsBudget = 0f
+        }
+        lastFix = l
+        lastFixMs = SystemClock.elapsedRealtime()
+        publish()
+    }
+
+    private fun gpsMoving(): Boolean =
+        SystemClock.elapsedRealtime() - lastFixMs < 10_000L && gpsSpeed in MIN_SPEED..MAX_SPEED
+
+    /** Strict GPS gate: how many of [n] steps may count. */
+    private fun gate(n: Int): Int {
+        if (!gpsOn || n <= 0) return n
+        val ok = min(n, gpsBudget.toInt())
+        gpsBudget -= ok
+        return ok
+    }
+
+    private fun gpsStatus(): String {
+        if (!prefs.strictGps) return ""
+        if (!gpsOn) return "Strict GPS needs location permission"
+        val age = SystemClock.elapsedRealtime() - lastFixMs
+        return when {
+            lastFix == null || age > 10_000L -> "Waiting for GPS · steps count outdoors only"
+            gpsSpeed > MAX_SPEED -> "GPS: too fast (vehicle?) · not counting"
+            gpsSpeed < MIN_SPEED -> "GPS: standing still · not counting"
+            else -> String.format(java.util.Locale.getDefault(), "GPS ✓ moving %.1f km/h", gpsSpeed * 3.6f)
+        }
     }
 
     private fun addCounted(n: Int) {
@@ -413,6 +526,7 @@ class StepService : Service(), SensorEventListener {
         Live.pendingHours = pendingHours.copyOf()
         Live.liveExtra = liveTs.size
         Live.sensorLabel = sensorLabel()
+        Live.gpsStatus = gpsStatus()
         Live.changed()
         queueNotification()
     }
@@ -436,8 +550,20 @@ class StepService : Service(), SensorEventListener {
     private fun goForeground(): Boolean =
         try {
             val n = buildNotification()
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH)
+            val loc = prefs.strictGps && hasLocation(this)
+            if (Build.VERSION.SDK_INT >= 29) {
+                var type = if (loc) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
+                if (Build.VERSION.SDK_INT >= 34) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH
+                try {
+                    if (type == 0) startForeground(NOTIF_ID, n) else startForeground(NOTIF_ID, n, type)
+                } catch (e: Exception) {
+                    // e.g. started at boot without location access: run without GPS for now
+                    if (Build.VERSION.SDK_INT >= 34) {
+                        startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_HEALTH)
+                    } else {
+                        startForeground(NOTIF_ID, n)
+                    }
+                }
             } else {
                 startForeground(NOTIF_ID, n)
             }

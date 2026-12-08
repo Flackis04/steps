@@ -20,7 +20,6 @@ object Sounds {
         "bell" to "Big bell",
         "cash" to "Ka-ching",
         "levelup" to "Level up",
-        "combo" to "Power-up",
     )
 
     private val RES: Map<String, Int> = mapOf(

@@ -16,7 +16,11 @@ import kotlin.math.sqrt
  *     [CONFIRM] regular steps in a row. Those first steps are then back-filled, so nothing is lost,
  *     while random bumps (putting the phone down, a single shake) are rejected.
  */
-class AccelStepDetector(private val onStep: (timestampNs: Long, live: Boolean) -> Unit) {
+class AccelStepDetector(
+    private val onStep: (timestampNs: Long, live: Boolean) -> Unit,
+    /** Fires instantly on every footfall (also the first ones), for the step sound. */
+    private val onFootfall: (timestampNs: Long) -> Unit = {},
+) {
 
     private var lastTs = 0L
     private var gravity = Float.NaN
@@ -120,6 +124,7 @@ class AccelStepDetector(private val onStep: (timestampNs: Long, live: Boolean) -
             avgIntervalNs = if (avgIntervalNs == 0L) interval else (avgIntervalNs * 0.75 + interval * 0.25).toLong()
         }
         lastStepTs = ts
+        onFootfall(ts)
         if (walking) {
             onStep(ts, true)
             return

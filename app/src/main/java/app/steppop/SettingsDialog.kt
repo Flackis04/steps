@@ -34,8 +34,7 @@ class SettingsDialog(private val act: MainActivity) {
     private lateinit var volume: SeekBar
     private val tiers = ArrayList<TierUi>()
     private val pitchButtons = ArrayList<RadioButton>()
-    private lateinit var comboSwitch: Switch
-    private lateinit var cashSwitch: Switch
+    private lateinit var gpsSwitch: Switch
     private lateinit var milestoneSwitch: Switch
     private lateinit var fanfareSwitch: Switch
     private lateinit var trackingSwitch: Switch
@@ -120,8 +119,8 @@ class SettingsDialog(private val act: MainActivity) {
             SoundBrain.Tier(t.sw.isChecked, parse(t.every, Prefs.TIERS[t.index].every), Sounds.CHOICES[t.sound.selectedItemPosition].first)
         },
         pitchMode = pitchButtons.indexOfFirst { it.isChecked }.coerceAtLeast(0),
-        comboLevelsOn = comboSwitch.isChecked,
-        comboCashOn = cashSwitch.isChecked,
+        comboLevelsOn = false,
+        comboCashOn = false,
         milestoneOn = milestoneSwitch.isChecked,
         fanfareOn = fanfareSwitch.isChecked,
     )
@@ -205,14 +204,11 @@ class SettingsDialog(private val act: MainActivity) {
 
         body.addView(act.label("Pitch of the small sound", 14f, C.SUB), lp(12))
         radios(
-            listOf("Same every step", "Natural variation", "Melody (plays a little tune)", "Combo climb (rises as your combo grows)"),
+            listOf("Same every step", "Natural variation", "Melody (plays a little tune)", "Climb (rises the longer you walk without stopping)"),
             prefs.pitchMode, pitchButtons
         )
 
-        section("Combos & celebrations")
-        hint("Every step without a pause longer than ${SoundBrain.COMBO_GAP_MS / 1000.0} s adds to your combo.")
-        comboSwitch = switch("Combo level-up sound (x25, x50, x100, x250…)", prefs.comboLevelsOn)
-        cashSwitch = switch("Ka-ching when a 100+ combo ends", prefs.comboCashOn)
+        section("Celebrations")
         milestoneSwitch = switch("Level-up sound every 1,000 steps", prefs.milestoneOn)
         fanfareSwitch = switch("Fanfare when you hit your goal", prefs.fanfareOn)
         body.addView(act.pill("▶  Try it: 30 quick steps", C.CARD2, C.GREEN) { demo() }, lp(10))
@@ -229,6 +225,8 @@ class SettingsDialog(private val act: MainActivity) {
         hint("Your daily total always comes from the phone's hardware step counter when it has one.")
         antiCheatSwitch = switch("Anti-cheat: only count real walking", prefs.antiCheat)
         hint("Steps from shaking the phone, or faster than 3.7 per second, are rejected, and the counter's steps must be confirmed by the motion check.")
+        gpsSwitch = switch("Strict GPS: only count steps while GPS confirms you're moving", prefs.strictGps)
+        hint("Steps count only at 2–20 km/h, and never more than distance ÷ 30 cm. Indoors, at home or on a treadmill nothing counts. Uses more battery.")
         body.addView(act.label("Stride length in cm (for distance)", 14f, C.SUB), lp(12))
         strideEdit = numberEdit(prefs.strideCm)
         body.addView(strideEdit, lp(0))
@@ -258,8 +256,7 @@ class SettingsDialog(private val act: MainActivity) {
             )
         }
         prefs.pitchMode = pitchButtons.indexOfFirst { it.isChecked }.coerceAtLeast(0)
-        prefs.comboLevelsOn = comboSwitch.isChecked
-        prefs.comboCashOn = cashSwitch.isChecked
+        prefs.strictGps = gpsSwitch.isChecked
         prefs.milestoneOn = milestoneSwitch.isChecked
         prefs.fanfareOn = fanfareSwitch.isChecked
         prefs.instantScreenOff = instantSwitch.isChecked

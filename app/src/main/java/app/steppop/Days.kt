@@ -54,6 +54,7 @@ object Live {
     var pendingHours = IntArray(24)
     var liveExtra = 0
     var sensorLabel = ""
+    var gpsStatus = ""
 
     private val listeners = CopyOnWriteArraySet<Runnable>()
     fun addListener(r: Runnable) { listeners.add(r) }

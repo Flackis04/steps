@@ -379,7 +379,8 @@ class MainActivity : Activity() {
             else -> "Walk without stopping to build a combo"
         }
         infoLine.text = Days.km(total, prefs.strideCm) + " today · " +
-            if (Live.running) "● Live · ${Live.sensorLabel}" else "Tracking paused"
+            (if (Live.running) "● Live · ${Live.sensorLabel}" else "Tracking paused") +
+            (if (Live.running && Live.gpsStatus.isNotEmpty()) "\n" + Live.gpsStatus else "")
     }
 
     private fun onLive() {
@@ -612,6 +613,10 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33 && !prefs.askedNotifications &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) need.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (prefs.strictGps && !StepService.hasLocation(this)) {
+            need.add(Manifest.permission.ACCESS_FINE_LOCATION)
+            need.add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        }
         if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), REQ_PERMS) else startTracking()
     }
 
@@ -620,6 +625,7 @@ class MainActivity : Activity() {
         if (requestCode == REQ_PERMS) {
             prefs.askedNotifications = true
             startTracking()
+            StepService.instance?.reloadSettings()
             handler.postDelayed({ refreshAll() }, 300L)
         }
     }
@@ -698,6 +704,20 @@ class MainActivity : Activity() {
                     startTracking()
                     handler.postDelayed({ refreshAll() }, 300L)
                 })
+            )
+        }
+        if (prefs.strictGps && !StepService.hasLocation(this)) {
+            alerts.addView(
+                alertCard(
+                    "Strict GPS mode needs location access to check that you're really moving. Until then it can't verify steps.",
+                    "Allow", {
+                        requestPermissions(
+                            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION),
+                            REQ_PERMS
+                        )
+                    },
+                    "Open settings", { openAppSettings() },
+                )
             )
         }
         val pm = getSystemService(PowerManager::class.java)
